@@ -1250,7 +1250,7 @@ button.dt-chip:hover { background: #e4eff5; }
                         </div>
                         <div>
                             <h4>Bukan foto mata ikan</h4>
-                            <p>Unggah foto mata ikan nila dari jarak dekat, lalu klik Deteksi lagi.</p>
+                            <p>Unggah foto mata ikan Mujair dari jarak dekat, lalu klik Deteksi lagi.</p>
                         </div>
                     </div>
 
