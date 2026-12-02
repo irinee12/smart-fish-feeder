@@ -1,4 +1,3 @@
-
 @extends('layouts.app')
 
 @section('title', 'Dashboard Smart Fish Feeder')
@@ -15,6 +14,7 @@
     */
 
     $jadwal = $jadwal ?? collect();
+    $jadwalCol = collect($jadwal);
     $next = $next ?? null;
 
     $aktualHariIni = $aktualHariIni ?? 0;
@@ -62,6 +62,10 @@
         return ['Tidak sesuai', 'danger', $selisih, $persen];
     };
 
+    // Ringkasan sesi pakan hari ini (dari jadwal + data aktual)
+    $sesiTotal = $jadwalCol->count();
+    $sesiSelesai = $jadwalCol->filter(fn ($r) => data_get($r, 'aktual') !== null)->count();
+
     /*
     |--------------------------------------------------------------------------
     | DATA SENSOR DAN STATUS KONEKSI
@@ -90,17 +94,15 @@
 
     /*
     |--------------------------------------------------------------------------
-    | PERHITUNGAN STOK DARI ULTRASONIC
+    | PERHITUNGAN STOK (PERSEN) DARI ULTRASONIC
     |--------------------------------------------------------------------------
     | Pertahankan rentang yang digunakan pada Dashboard sebelumnya.
-    | Sesuaikan dengan hasil kalibrasi wadah sebenarnya.
+    | Tampilan hanya persen (tanpa kg).
     */
 
     $jarakMax = 23; // wadah kosong (sama dengan menu Stok Pakan)
     $jarakMin = 0;  // wadah penuh
-    $kapasitasMax = 6;
 
-    $stokKg = 0;
     $persentase = 0;
     $jarak = null;
 
@@ -112,12 +114,25 @@
 
             $persentase = (($jarakMax - $jarak) / $rentang) * 100;
             $persentase = max(0, min(100, $persentase));
-
-            $stokKg = ($persentase / 100) * $kapasitasMax;
         } else {
             $dataSensorAktif = false;
             $sensorTerhubung = false;
             $jarak = null;
+        }
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | BERAT LOAD CELL (LIVE)
+    |--------------------------------------------------------------------------
+    | Diambil dari kolom berat_g (dikirim ESP32 ke /api/iot/monitoring-stok).
+    */
+
+    $beratLive = null;
+    if ($dataSensorAktif) {
+        $b = data_get($latest, 'berat_g', data_get($latest, 'berat'));
+        if (is_numeric($b)) {
+            $beratLive = (float) $b;
         }
     }
 
@@ -186,6 +201,10 @@
     $statusAwal = $sensorTerhubung
         ? 'Aktif Terhubung'
         : 'Menunggu Koneksi';
+
+    // Teks persen untuk render awal
+    $persenTeks = $dataSensorAktif ? number_format($persentase, 1, '.', '') : '--';
+    $ruangTeks  = $dataSensorAktif ? number_format(100 - $persentase, 1, '.', '') : '--';
 @endphp
 
 
@@ -281,7 +300,7 @@
         {{-- 4 KARTU METRIK --}}
         <div class="row g-3 mb-4">
 
-            {{-- KARTU 1: STOK PAKAN --}}
+            {{-- KARTU 1: STOK PAKAN (PERSEN SAJA) --}}
             <div class="col-12 col-md-6 col-lg-3">
                 <div class="dash-card dash-metric dash-m1 card h-100 border-0 p-4 rounded-4">
 
@@ -302,19 +321,9 @@
                             {{ $fuzzyLabel }}
                         </h3>
 
-                        <div class="text-dark fw-semibold">
-                            <span id="stok-kg">
-                                {{ $dataSensorAktif ? number_format($stokKg, 2, '.', '') : '--' }}
-                            </span>
-                            kg
-
-                            <span class="text-muted fw-normal small">
-                                ·
-                                <span id="stok-persen">
-                                    {{ $dataSensorAktif ? number_format($persentase, 1, '.', '') : '--' }}
-                                </span>
-                                % dari {{ $kapasitasMax }} kg
-                            </span>
+                        <div class="dash-pct text-dark">
+                            <span id="stok-persen">{{ $persenTeks }}</span><span class="dash-pct-unit">%</span>
+                            <span class="text-muted fw-normal small ms-1">terisi</span>
                         </div>
 
                         <span id="buzzer-label"
@@ -380,11 +389,7 @@
                     </div>
 
                     <div>
-                        <h2 class="fw-bold mb-0 text-dark">
-                            <small class="text-muted">
-    {{ $next ? ($next->sesi.' · '.$next->target.' g') : 'Belum ada jadwal aktif' }}
-</small>{{ $next->waktu ?? '--:--' }}
-                        </h2>
+                        <h2 class="fw-bold mb-0 text-dark">{{ $next->waktu ?? '--:--' }}</h2>
 
                         <small class="text-muted">
                             {{ $next ? ($next->sesi.' · '.$next->target.' g') : 'Belum ada jadwal aktif' }}
@@ -436,6 +441,76 @@
         </div>
 
 
+        {{-- LOAD CELL HARI INI (LIVE) --}}
+        <div class="dash-card dash-panel card border-0 p-4 rounded-4 mb-4">
+
+            <div class="d-flex justify-content-between align-items-start mb-3">
+                <div>
+                    <h5 class="fw-bold mb-1 text-dark">Timbangan Load Cell · Hari Ini</h5>
+                    <p class="text-muted small mb-0">
+                        Berat di wadah timbang secara real-time dan ringkasan pakan hari ini.
+                    </p>
+                </div>
+
+                <div class="dash-lc-icon rounded-3 p-2 d-flex align-items-center justify-content-center">
+                    <i class="bi bi-speedometer fs-5"></i>
+                </div>
+            </div>
+
+            <div class="row g-3">
+
+                {{-- Berat live + grafik mini --}}
+                <div class="col-12 col-lg-5">
+                    <div class="dash-lc-box h-100">
+                        <div class="dash-lc-label">Berat saat ini</div>
+
+                        <div class="dash-lc-value">
+                            <span id="berat-live">{{ $beratLive !== null ? number_format($beratLive, 1, '.', '') : '--' }}</span>
+                            <small>g</small>
+                        </div>
+
+                        <div id="berat-spark" class="dash-lc-spark"></div>
+
+                        <div id="berat-note" class="small text-muted mt-1">
+                            @if($beratLive !== null)
+                                Update otomatis tiap 2 detik
+                            @elseif($dataSensorAktif)
+                                Data berat belum diterima dari API (field berat_g)
+                            @else
+                                Menunggu koneksi alat
+                            @endif
+                        </div>
+                    </div>
+                </div>
+
+                {{-- Keluar hari ini --}}
+                <div class="col-6 col-lg-2">
+                    <div class="dash-lc-box h-100">
+                        <div class="dash-lc-label">Keluar hari ini</div>
+                        <div class="dash-lc-stat">{{ $fmtG($keluarHariIni) }} <small>g</small></div>
+                    </div>
+                </div>
+
+                {{-- Tertahan --}}
+                <div class="col-6 col-lg-2">
+                    <div class="dash-lc-box h-100">
+                        <div class="dash-lc-label">Tertahan</div>
+                        <div class="dash-lc-stat">{{ $fmtG($tertahanHariIni) }} <small>g</small></div>
+                    </div>
+                </div>
+
+                {{-- Sesi selesai --}}
+                <div class="col-12 col-lg-3">
+                    <div class="dash-lc-box h-100">
+                        <div class="dash-lc-label">Sesi selesai</div>
+                        <div class="dash-lc-stat">{{ $sesiSelesai }} <small>dari {{ $sesiTotal }} sesi</small></div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+
         {{-- GRAFIK DAN INDIKATOR --}}
         <div class="row g-4 mb-4">
 
@@ -482,16 +557,10 @@
                         <h1 id="indikator-stok"
                             class="dash-big-number fw-bold mb-0"
                             style="font-size:3rem;color:{{ $fuzzyColor }}">
-
-                            {{ $dataSensorAktif ? number_format($stokKg, 2, '.', '') : '--' }}
+                            <span id="indikator-persen">{{ $persenTeks }}</span><span style="font-size:1.6rem;">%</span>
                         </h1>
 
-                        <p class="text-muted mb-0">
-                            kg tersisa (
-                            <span id="indikator-persen">
-                                {{ $dataSensorAktif ? number_format($persentase, 1, '.', '') : '--' }}
-                            </span>%)
-                        </p>
+                        <p class="text-muted mb-0">wadah terisi</p>
                     </div>
 
 
@@ -519,15 +588,10 @@
 
 
                     <div class="dash-row d-flex justify-content-between border-bottom pb-2 mb-2 small">
-                        <span class="text-muted">Kapasitas penuh</span>
-                        <span class="fw-bold text-dark">{{ $kapasitasMax }} kg</span>
-                    </div>
+                        <span class="text-muted">Terisi</span>
 
-                    <div class="dash-row d-flex justify-content-between border-bottom pb-2 mb-2 small">
-                        <span class="text-muted">Sisa pakan</span>
-
-                        <span id="sisa-pakan" class="fw-bold text-dark">
-                            {{ $dataSensorAktif ? number_format($stokKg, 2, '.', '') : '--' }} kg
+                        <span id="terisi-persen" class="fw-bold text-dark">
+                            {{ $persenTeks }}%
                         </span>
                     </div>
 
@@ -535,7 +599,7 @@
                         <span class="text-muted">Ruang kosong</span>
 
                         <span id="ruang-kosong" class="fw-bold text-dark">
-                            {{ $dataSensorAktif ? number_format($kapasitasMax - $stokKg, 2, '.', '') : '--' }} kg
+                            {{ $ruangTeks }}%
                         </span>
                     </div>
 
@@ -573,6 +637,7 @@
                             <th class="fw-semibold pb-3">Sesi</th>
                             <th class="fw-semibold pb-3">Target</th>
                             <th class="fw-semibold pb-3">Aktual</th>
+                            <th class="fw-semibold pb-3">Tertahan</th>
                             <th class="fw-semibold pb-3">Selisih</th>
                             <th class="fw-semibold pb-3">Status</th>
                         </tr>
@@ -586,6 +651,7 @@
                             @php
                                 [$st, $stColor, $sel, $selPct] =
                                     $statusPakan($row->target, $row->aktual);
+                                $tertahanRow = data_get($row, 'sisa');
                             @endphp
 
                             <tr>
@@ -595,6 +661,10 @@
 
                                 <td>
                                     {{ $row->aktual !== null ? $row->aktual.' g' : '-' }}
+                                </td>
+
+                                <td>
+                                    {{ is_numeric($tertahanRow) ? $fmtG($tertahanRow).' g' : '-' }}
                                 </td>
 
                                 <td>
@@ -611,7 +681,7 @@
                         @empty
 
                             <tr>
-                                <td colspan="6" class="py-5 text-center text-muted">
+                                <td colspan="7" class="py-5 text-center text-muted">
 
                                     <div class="d-flex flex-column align-items-center">
 
@@ -705,18 +775,46 @@
 @endif
 
 
-{{-- UPDATE STATUS SENSOR OTOMATIS --}}
+{{-- UPDATE STATUS SENSOR + LOAD CELL OTOMATIS (tiap 2 detik) --}}
 <script>
 document.addEventListener('DOMContentLoaded', function () {
 
-    const KAPASITAS_MAX = 6;
     const JARAK_MAX = 23; // wadah kosong (sama dengan menu Stok Pakan)
     const JARAK_MIN = 0;  // wadah penuh
+    const POLL_MS = 2000;
+    const SPARK_MAKS_TITIK = 40;
 
-    const statusElement = document.getElementById('status-koneksi');
-    const dotElement = document.getElementById('status-dot');
-    const waktuElement = document.getElementById('waktu-update');
-    const sinyalElement = document.getElementById('sinyal-koneksi');
+    const $ = (id) => document.getElementById(id);
+
+    const statusElement = $('status-koneksi');
+    const dotElement = $('status-dot');
+    const waktuElement = $('waktu-update');
+    const sinyalElement = $('sinyal-koneksi');
+
+    let riwayatBerat = [];
+
+    function gambarSpark() {
+        const el = $('berat-spark');
+        if (!el) return;
+
+        const n = riwayatBerat.length;
+        if (n < 2) { el.innerHTML = ''; return; }
+
+        const W = 300, H = 56, pad = 4;
+        const maks = Math.max(...riwayatBerat, 1);
+
+        const titik = riwayatBerat.map((v, i) => {
+            const x = pad + (i / (n - 1)) * (W - 2 * pad);
+            const y = H - pad - (v / maks) * (H - 2 * pad);
+            return x.toFixed(1) + ',' + y.toFixed(1);
+        }).join(' ');
+
+        el.innerHTML =
+            '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" ' +
+            'style="width:100%;height:56px;display:block">' +
+            '<polyline points="' + titik + '" fill="none" stroke="#14b8a6" ' +
+            'stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
+    }
 
     function tampilkanOffline() {
 
@@ -734,34 +832,35 @@ document.addEventListener('DOMContentLoaded', function () {
         sinyalElement.innerHTML =
             '<i class="bi bi-wifi-off fs-5"></i> Tidak ada sinyal';
 
-        document.getElementById('fuzzy-label').textContent = 'Belum ada data';
-        document.getElementById('fuzzy-label').style.color = '#64748b';
+        $('fuzzy-label').textContent = 'Belum ada data';
+        $('fuzzy-label').style.color = '#64748b';
 
-        document.getElementById('stok-kg').textContent = '--';
-        document.getElementById('stok-persen').textContent = '--';
+        $('stok-persen').textContent = '--';
 
-        document.getElementById('indikator-stok').textContent = '--';
-        document.getElementById('indikator-stok').style.color = '#64748b';
+        $('indikator-stok').style.color = '#64748b';
+        $('indikator-persen').textContent = '--';
+        $('indikator-fuzzy').textContent = 'Belum ada data';
+        $('indikator-fuzzy').style.color = '#64748b';
 
-        document.getElementById('indikator-persen').textContent = '--';
-        document.getElementById('indikator-fuzzy').textContent = 'Belum ada data';
-        document.getElementById('indikator-fuzzy').style.color = '#64748b';
+        $('terisi-persen').textContent = '--%';
+        $('ruang-kosong').textContent = '--%';
 
-        document.getElementById('sisa-pakan').textContent = '-- kg';
-        document.getElementById('ruang-kosong').textContent = '-- kg';
-
-        const progress = document.getElementById('stok-progress');
-
+        const progress = $('stok-progress');
         progress.style.width = '0%';
         progress.setAttribute('aria-valuenow', 0);
-
         progress.className = 'progress-bar bar-none';
 
-        document.getElementById('buzzer-label').style.display = 'none';
+        $('buzzer-label').style.display = 'none';
+
+        // Load cell
+        $('berat-live').textContent = '--';
+        $('berat-note').textContent = 'Menunggu koneksi alat';
+        riwayatBerat = [];
+        gambarSpark();
     }
 
 
-    function tampilkanOnline(jarak, waktu) {
+    function tampilkanOnline(jarak, berat) {
 
         const rentang = JARAK_MAX - JARAK_MIN;
 
@@ -770,8 +869,7 @@ document.addEventListener('DOMContentLoaded', function () {
             Math.min(100, ((JARAK_MAX - jarak) / rentang) * 100)
         );
 
-        const stokKg = (persentase / 100) * KAPASITAS_MAX;
-        const ruangKosong = KAPASITAS_MAX - stokKg;
+        const ruangKosong = 100 - persentase;
 
         let fuzzyKey = '';
         let fuzzyLabel = '';
@@ -825,37 +923,43 @@ document.addEventListener('DOMContentLoaded', function () {
             '<i class="bi bi-wifi fs-5"></i> Sinyal bagus';
 
 
-        document.getElementById('fuzzy-label').textContent = fuzzyLabel;
-        document.getElementById('fuzzy-label').style.color = fuzzyColor;
+        $('fuzzy-label').textContent = fuzzyLabel;
+        $('fuzzy-label').style.color = fuzzyColor;
 
-        document.getElementById('stok-kg').textContent = stokKg.toFixed(2);
-        document.getElementById('stok-persen').textContent = persentase.toFixed(1);
+        $('stok-persen').textContent = persentase.toFixed(1);
 
-        document.getElementById('indikator-stok').textContent = stokKg.toFixed(2);
-        document.getElementById('indikator-stok').style.color = fuzzyColor;
+        $('indikator-stok').style.color = fuzzyColor;
+        $('indikator-persen').textContent = persentase.toFixed(1);
 
-        document.getElementById('indikator-persen').textContent = persentase.toFixed(1);
+        $('indikator-fuzzy').textContent = fuzzyLabel;
+        $('indikator-fuzzy').style.color = fuzzyColor;
 
-        document.getElementById('indikator-fuzzy').textContent = fuzzyLabel;
-        document.getElementById('indikator-fuzzy').style.color = fuzzyColor;
-
-        document.getElementById('sisa-pakan').textContent =
-            stokKg.toFixed(2) + ' kg';
-
-        document.getElementById('ruang-kosong').textContent =
-            ruangKosong.toFixed(2) + ' kg';
+        $('terisi-persen').textContent = persentase.toFixed(1) + '%';
+        $('ruang-kosong').textContent = ruangKosong.toFixed(1) + '%';
 
 
-        const progress = document.getElementById('stok-progress');
+        const progress = $('stok-progress');
 
         progress.style.width = persentase + '%';
         progress.setAttribute('aria-valuenow', persentase);
         progress.className = 'progress-bar ' + fuzzyBar;
 
 
-        const buzzer = document.getElementById('buzzer-label');
+        $('buzzer-label').style.display = fuzzyKey === 'habis' ? 'inline-block' : 'none';
 
-        buzzer.style.display = fuzzyKey === 'habis' ? 'inline-block' : 'none';
+
+        // Load cell (berat real-time)
+        if (Number.isFinite(berat)) {
+            $('berat-live').textContent = berat.toFixed(1);
+            $('berat-note').textContent = 'Update otomatis tiap 2 detik';
+
+            riwayatBerat.push(berat);
+            if (riwayatBerat.length > SPARK_MAKS_TITIK) riwayatBerat.shift();
+            gambarSpark();
+        } else {
+            $('berat-live').textContent = '--';
+            $('berat-note').textContent = 'Data berat belum diterima dari API (field berat_g)';
+        }
     }
 
 
@@ -893,7 +997,15 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
 
-            tampilkanOnline(jarak, data.waktu);
+            // Berat load cell: nama field bisa berat_g atau berat.
+            const beratMentah = (data.berat_g !== undefined && data.berat_g !== null)
+                ? data.berat_g
+                : data.berat;
+            const berat = (beratMentah === undefined || beratMentah === null || beratMentah === '')
+                ? NaN
+                : Number(beratMentah);
+
+            tampilkanOnline(jarak, berat);
 
         } catch (error) {
 
@@ -907,8 +1019,8 @@ document.addEventListener('DOMContentLoaded', function () {
     // Periksa langsung saat halaman dibuka.
     updateSensorData();
 
-    // Periksa ulang setiap 5 detik.
-    setInterval(updateSensorData, 5000);
+    // Periksa ulang setiap 2 detik.
+    setInterval(updateSensorData, POLL_MS);
 
 });
 </script>
@@ -1167,6 +1279,71 @@ document.addEventListener('DOMContentLoaded', function () {
     font-weight:800 !important;
     font-size:1.6rem;
     transition:color .5s;
+}
+
+/* PERSEN (kartu stok) */
+.dash-pct {
+    font-size:2rem;
+    font-weight:800;
+    line-height:1.1;
+    font-variant-numeric:tabular-nums;
+}
+
+.dash-pct-unit {
+    font-size:1.2rem;
+    font-weight:700;
+    margin-left:2px;
+}
+
+/* LOAD CELL */
+.dash-lc-icon {
+    width:42px;
+    height:42px;
+    background:rgba(20,184,166,.14);
+    color:#14b8a6;
+}
+
+.dash-lc-box {
+    background:#f5fbfd;
+    border:1px solid var(--line);
+    border-radius:14px;
+    padding:14px 16px;
+}
+
+.dash-lc-label {
+    font-size:.72rem;
+    letter-spacing:.5px;
+    text-transform:uppercase;
+    font-weight:700;
+    color:var(--muted);
+    margin-bottom:6px;
+}
+
+.dash-lc-value {
+    font-size:2.6rem;
+    font-weight:800;
+    line-height:1.05;
+    color:var(--ink);
+    font-variant-numeric:tabular-nums;
+}
+
+.dash-lc-value small,
+.dash-lc-stat small {
+    font-size:.9rem;
+    font-weight:500;
+    color:var(--muted);
+}
+
+.dash-lc-stat {
+    font-size:1.7rem;
+    font-weight:800;
+    color:var(--ink);
+    font-variant-numeric:tabular-nums;
+}
+
+.dash-lc-spark {
+    margin-top:8px;
+    min-height:4px;
 }
 
 /* BUZZER */
