@@ -41,12 +41,11 @@ class JadwalController extends Controller
     public function store(Request $request)
     {
         // 1. Validasi inputan
-        $request->validate([
-            'waktu' => 'required',
-            'sesi' => 'required',
-            'porsi' => 'required|numeric',
-        ]);
-
+       $request->validate([
+    'waktu' => 'required',
+    'sesi'  => 'required',
+    'porsi' => 'required|numeric|min:1|max:2000',
+]);
         // 2. Simpan ke database
         JadwalPakan::create([
             'waktu' => $request->waktu,

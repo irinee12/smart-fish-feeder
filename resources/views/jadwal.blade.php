@@ -187,7 +187,7 @@
 
                 <div class="mb-1">
                     <label for="porsi" class="form-label fw-semibold small text-secondary">Porsi (gram)</label>
-                    <input type="number" id="porsi" name="porsi" class="form-control rounded-3 py-2" placeholder="Contoh: 500" min="50" max="2000" required>
+                    <input type="number" id="porsi" name="porsi" class="form-control rounded-3 py-2" placeholder="Contoh: 500" min="30" max="2000" required>
                 </div>
             </div>
 
