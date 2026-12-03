@@ -87,7 +87,8 @@
         $jarak = (float) $latest->jarak;
         $fuzzyKey = isset($latest->status_fuzzy) ? strtoupper((string) $latest->status_fuzzy) : null;
 
-        if ($fuzzyKey === 'ERROR') {
+        // ERROR dari Arduino, ATAU jarak < 2 cm (1.9 ... 0) = sensor tidak terbaca (pengaman jika status_fuzzy kosong)
+        if ($fuzzyKey === 'ERROR' || $jarak < 2.0) {
             $sensorError = true;
         } else {
             if (isset($latest->persen) && $latest->persen !== null) {
@@ -649,7 +650,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const jarak = Number(data.jarak);
         let kunci = (data.status_fuzzy || '').toString().toUpperCase();
 
-        if (kunci === 'ERROR') {
+        if (kunci === 'ERROR' || (Number.isFinite(jarak) && jarak < 2.0)) {
             const s = STATUS_MAP.ERROR;
             setStok(s.label, s.color, s.bar, null, 'Buzzer aktif (sensor error)');
             alertSensor.style.display = 'block';
