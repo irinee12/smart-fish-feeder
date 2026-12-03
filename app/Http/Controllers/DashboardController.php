@@ -12,15 +12,61 @@ class DashboardController extends Controller
     public function index()
     {
         // 1. Data sensor terbaru
-        // Sumber data: monitoring_stoks (tabel yang diisi ESP32 lewat /api/iot/monitoring-stok)
-        $data_sensor = \Illuminate\Support\Facades\DB::table('monitoring_stoks')
+        // Sumber: monitoring_stoks (diisi ESP32 lewat /api/iot/monitoring-stok).
+        // Persen & status dihitung di ESP32 (volume tabung + fuzzy Mamdani), TIDAK dihitung ulang di sini.
+        $barisSensor = \Illuminate\Support\Facades\DB::table('monitoring_stoks')
             ->orderByDesc('id')
             ->limit(10)
-            ->get()
-            ->map(fn ($r) => (object) [
-                'jarak' => $r->jarak_sensor,
-                'waktu' => $r->waktu_pembacaan,
-            ]);
+            ->get();
+
+        $data_sensor = $barisSensor->map(fn ($r) => (object) [
+            'jarak'        => $r->jarak_sensor,
+            'waktu'        => $r->waktu_pembacaan,
+            'persen'       => (float) $r->persentase_stok,
+            'status_fuzzy' => $r->status_fuzzy ?? null,
+        ]);
+
+        // Ringkasan data stok terakhir untuk kartu stok di dashboard
+        $stokTerakhir = (object) [
+            'ada'        => false,
+            'terhubung'  => false,
+            'error'      => false,
+            'jarak'      => null,
+            'persen'     => 0.0,
+            'status'     => 'Menunggu Sensor',
+            'warna'      => 'secondary',   // success / warning / danger / secondary
+            'kunci'      => 'WAIT',
+        ];
+
+        $r = $barisSensor->first();
+        if ($r) {
+            $umur = now()->timestamp - Carbon::parse($r->waktu_pembacaan)->timestamp;
+            $terhubung = $umur >= 0 && $umur <= 30;
+            $kunci = $r->status_fuzzy ?? null;
+
+            $stokTerakhir->ada       = true;
+            $stokTerakhir->terhubung = $terhubung;
+            $stokTerakhir->jarak     = (float) $r->jarak_sensor;
+
+            if ($terhubung) {
+                if ($kunci === 'ERROR') {
+                    $stokTerakhir->error  = true;
+                    $stokTerakhir->kunci  = 'ERROR';
+                    $stokTerakhir->status = 'Sensor Tidak Terbaca';
+                    $stokTerakhir->warna  = 'danger';
+                } else {
+                    // Data lama (sebelum kolom status_fuzzy ada): turunkan dari jarak
+                    if (!in_array($kunci, ['CUKUP', 'SEDANG', 'HABIS'], true)) {
+                        $j = (float) $r->jarak_sensor;
+                        $kunci = $j <= 9 ? 'CUKUP' : ($j <= 17 ? 'SEDANG' : 'HABIS');
+                    }
+                    $stokTerakhir->persen = max(0, min(100, round((float) $r->persentase_stok, 1)));
+                    $stokTerakhir->kunci  = $kunci;
+                    $stokTerakhir->status = ['CUKUP' => 'Stok Cukup', 'SEDANG' => 'Stok Sedang', 'HABIS' => 'Stok Habis'][$kunci];
+                    $stokTerakhir->warna  = ['CUKUP' => 'success', 'SEDANG' => 'warning', 'HABIS' => 'danger'][$kunci];
+                }
+            }
+        }
 
         // 2. Ambil semua jadwal
         $semuaJadwal = JadwalPakan::orderBy('waktu', 'asc')->get();
@@ -41,19 +87,17 @@ class DashboardController extends Controller
         // Pakan yang benar-benar keluar = yang ditimbang - sisa yang tertahan di wadah load cell
         $keluarHariIni = (float) $riwayatSemuaHariIni->sum(fn ($r) => $r->gram_keluar);
 
-        // Tertahan = sisa 0-10 g di wadah load cell, dicatat dan ikut dihitung di stok gudang
+        // Tertahan = sisa 0-10 g di wadah load cell
         $tertahanHariIni = (float) $riwayatSemuaHariIni->sum(fn ($r) => (float) ($r->sisa_g ?? 0));
 
         // 4. Gabungkan jadwal dan riwayat
         $jadwal = $semuaJadwal->map(function ($item) use ($riwayatHariIni) {
             $riwayat = $riwayatHariIni->get($item->id);
 
-            // Target = yang dipakai alat saat memberi pakan (kalau sudah ada riwayatnya), kalau belum = target jadwal.
             $item->target = $riwayat && (float) $riwayat->porsi_target > 0
                 ? (float) $riwayat->porsi_target
                 : (float) $item->porsi;
 
-            // Aktual = pakan yang benar-benar keluar (ditimbang - tertahan), sama dengan Riwayat & Prediksi.
             $item->aktual = $riwayat
                 ? round($riwayat->gram_keluar, 1)
                 : null;
@@ -70,8 +114,6 @@ class DashboardController extends Controller
             return $item->waktu > $jamSekarang;
         });
 
-        // Target = jadwal terdekat yang akan keluar. Kalau jadwal hari ini sudah lewat semua,
-        // pakai jadwal pertama besok.
         $jadwalTerdekat   = $next ?? $jadwal->first();
         $targetBerikutnya = $jadwalTerdekat ? (float) $jadwalTerdekat->porsi : null;
         $jamBerikutnya    = $jadwalTerdekat ? substr($jadwalTerdekat->waktu, 0, 5) : null;
@@ -118,7 +160,7 @@ class DashboardController extends Controller
         $sisaStokKg  = $prediksi['sisaKg'];
         $nSma        = $prediksi['n'];
 
-        // 9. Grafik 7 hari terakhir: target vs pakan yang benar-benar keluar (data asli)
+        // 9. Grafik 7 hari terakhir: target vs pakan yang benar-benar keluar
         $targetPerHari = (float) $semuaJadwal->sum('porsi');
         $mulaiGrafik   = Carbon::today()->subDays(6);
 
@@ -140,6 +182,7 @@ class DashboardController extends Controller
             'sisaHari', 'gudangOk', 'perluBeliKg', 'sisaStokKg', 'nSma',
             'gLabel', 'gTarget', 'gAktual', 'hasChart',
             'data_sensor',
+            'stokTerakhir',
             'jadwal',
             'next',
             'targetHariIni',

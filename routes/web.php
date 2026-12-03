@@ -79,12 +79,6 @@ Route::middleware('auth')->group(function () {
                 ? (float) $data->jarak_sensor
                 : null;
 
-            // PERSEN DIAMBIL APA ADANYA DARI ALAT (kolom persentase_stok),
-            // BUKAN dihitung ulang dari jarak. Jarak 2 cm = 100%.
-            $persenIsi = ($data && isset($data->persentase_stok))
-                ? max(0, min(100, (float) $data->persentase_stok))
-                : null;
-
             $waktuData = $data->created_at
                 ?? $data->updated_at
                 ?? $data->waktu_pembacaan
@@ -97,10 +91,9 @@ Route::middleware('auth')->group(function () {
             $sensorTerhubung = $umur !== null && $umur >= -2 && $umur <= 30;
 
             return view('stok', [
-                'jarakSensor'     => $jarakSensor,
-                'persenIsi'       => $persenIsi,
+                'jarakSensor' => $jarakSensor,
                 'sensorTerhubung' => $sensorTerhubung,
-                'sensorData'      => $data,
+                'sensorData' => $data
             ]);
 
         })->name('stok');

@@ -11,10 +11,6 @@ use Carbon\Carbon;
 
 class IoTController extends Controller
 {
-    /**
-     * Mengambil perangkat dari token jika ada, atau fallback ke perangkat pertama
-     * agar ESP32 tanpa token tetap bisa terhubung.
-     */
     private function resolveDevice(Request $request): ?PerangkatIot
     {
         $device = $request->user();
@@ -35,10 +31,7 @@ class IoTController extends Controller
     }
 
     /**
-     * 1. Mengambil jadwal pemberian pakan.
      * GET /api/iot/jadwal
-     * Output disesuaikan dengan parseJadwal() di ESP32:
-     * { "waktu_server": "YYYY-MM-DD HH:MM:SS", "jadwal": [ { "jam": "HH:MM", "target_g": 50 } ] }
      */
     public function getJadwal(Request $request)
     {
@@ -49,7 +42,6 @@ class IoTController extends Controller
             ->orderBy('waktu')
             ->get();
 
-        // Format ulang agar sesuai key yang dibaca ESP32 ("jam" dan "target_g")
         $jadwalEsp = $rows->map(function ($row) {
             return [
                 'jam'      => Carbon::parse($row->waktu)->format('H:i'),
@@ -67,9 +59,13 @@ class IoTController extends Controller
     }
 
     /**
-     * 2. Menyimpan monitoring stok pakan.
      * POST /api/iot/monitoring-stok
-     * Input dari ESP32: jarak, persen_isi, status_fuzzy
+     * Input dari ESP32: jarak, persen_isi, status_fuzzy, berat_g
+     *
+     * PENTING: persen_isi dan status_fuzzy dihitung di ESP32 (rumus volume tabung +
+     * fuzzy Mamdani, sesuai kalibrasi). Server hanya MENYIMPAN, tidak menghitung ulang.
+     * Saat sensor tidak terbaca (jarak < 2 cm / tanpa pantulan), ESP32 mengirim
+     * status_fuzzy=ERROR dan persen_isi=0.
      */
     public function storeMonitoring(Request $request)
     {
@@ -78,7 +74,7 @@ class IoTController extends Controller
         $validator = Validator::make($request->all(), [
             'jarak'        => 'required|numeric|min:0|max:400',
             'persen_isi'   => 'nullable|numeric|between:0,100',
-            'status_fuzzy' => 'nullable|string',
+            'status_fuzzy' => 'nullable|string|in:CUKUP,SEDANG,HABIS,ERROR',
             'berat_g'      => 'nullable|numeric|between:-1000,10000',
         ]);
 
@@ -89,16 +85,17 @@ class IoTController extends Controller
             ], 422);
         }
 
-        // Hitung estimasi stok_gram dari persen_isi (misal kapasitas penuh wadah = 1000 gram)
-        $kapasitasMaxGram = 1000; 
-        $persen = (float) ($request->persen_isi ?? 0);
+        $kapasitasMaxGram = 1000;
+        $persen = (float) ($request->input('persen_isi', 0));
         $estimasiGram = ($persen / 100) * $kapasitasMaxGram;
+        $statusFuzzy = strtoupper((string) $request->input('status_fuzzy', ''));
 
         $id = DB::table('monitoring_stoks')->insertGetId([
             'perangkat_iot_id' => $device ? $device->id : 1,
-            'jarak_sensor'     => $request->jarak,
+            'jarak_sensor'     => $request->input('jarak'),
             'stok_gram'        => $estimasiGram,
             'persentase_stok'  => $persen,
+            'status_fuzzy'     => $statusFuzzy !== '' ? $statusFuzzy : null,
             'berat_g'          => $request->input('berat_g'),
             'waktu_pembacaan'  => now(),
             'created_at'       => now(),
@@ -107,7 +104,6 @@ class IoTController extends Controller
 
         $this->touchDevice($device);
 
-        // Wajib kode 200 agar httpPostForm() di ESP32 menganggap sukses
         return response()->json([
             'success' => true,
             'id'      => $id,
@@ -115,15 +111,12 @@ class IoTController extends Controller
     }
 
     /**
-     * 3. Menyimpan riwayat pemberian pakan.
      * POST /api/iot/riwayat-pakan
-     * Input dari ESP32: jam, target_g, aktual_g, error
      */
     public function storeRiwayat(Request $request)
     {
         $device = $this->resolveDevice($request);
 
-        // Ambil nilai dengan fallback jika ada data riwayat lama yang kosong
         $jamInput = $request->input('jam');
         if (empty($jamInput)) {
             $jamInput = now()->format('H:i');
@@ -151,7 +144,6 @@ class IoTController extends Controller
             'waktu'            => $waktuPakan,
             'porsi_target'     => (float) $request->input('target_g', 0),
             'porsi_aktual'     => (float) $request->input('aktual_g', 0),
-            // Sisa pakan yang tertahan di wadah timbang (0-10 g), dicatat untuk perhitungan stok.
             'sisa_g'           => $request->has('sisa_g') ? max(0, (float) $request->input('sisa_g')) : null,
             'status'           => ((int) $request->input('error', 0) === 0) ? 'berhasil' : 'gagal',
             'created_at'       => now(),
@@ -164,7 +156,6 @@ class IoTController extends Controller
     }
 
     /**
-     * 4. Memperbarui status perangkat.
      * POST /api/iot/status
      */
     public function updateStatus(Request $request)
@@ -172,8 +163,6 @@ class IoTController extends Controller
         $device = $this->resolveDevice($request);
         $this->touchDevice($device);
 
-        return response()->json([
-            'success' => true,
-        ], 200);
+        return response()->json(['success' => true], 200);
     }
 }
